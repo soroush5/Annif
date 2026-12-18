@@ -93,6 +93,8 @@ def test_show_project():
     assert is_trained.group(1) == "True"
     modification_time = re.search(r"Modification time:\s+(.+)", result.output)
     assert modification_time.group(1) == "-"
+    vocab_changed = re.search(r"Vocab changed:\s+(.+)", result.output)
+    assert vocab_changed.group(1) == "None"
 
 
 def test_show_project_modification_time(testdatadir):

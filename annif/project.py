@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import enum
+import hashlib
+import json
 import os.path
 import re
 from collections.abc import Mapping
@@ -14,6 +16,7 @@ import annif.analyzer
 import annif.backend
 import annif.corpus
 import annif.transform
+import annif.util
 from annif.corpus import Document
 from annif.datadir import DatadirMixin
 from annif.exception import (
@@ -44,6 +47,11 @@ if TYPE_CHECKING:
 logger = annif.logger
 
 
+def _save_json(obj: Any, path: str) -> None:
+    with open(path, "w") as outfile:
+        json.dump(obj, outfile)
+
+
 class Access(enum.IntEnum):
     """Enumeration of access levels for projects"""
 
@@ -64,6 +72,7 @@ class AnnifProject(DatadirMixin):
     _vocab_kwargs = {}
     _subject_index = None
     initialized = False
+    _vocab_change_checked = False
 
     # default values for configuration settings
     DEFAULT_ACCESS = "public"
@@ -137,6 +146,7 @@ class AnnifProject(DatadirMixin):
         self._initialize_analyzer()
         self._initialize_subjects()
         self._initialize_backend(parallel)
+        self._warn_if_vocab_changed()
 
         self.initialized = True
 
@@ -244,6 +254,49 @@ class AnnifProject(DatadirMixin):
     def modification_time(self) -> datetime | None:
         return self._get_info("modification_time")
 
+    VOCAB_STATE_FILE = "vocab-state.json"
+
+    def _vocab_state(self) -> dict[str, int | str]:
+        """Return the number of subjects in the vocabulary and a hash of
+        their URIs in subject index order, which the models depend on"""
+        subjects = self.vocab.subjects
+        digest = hashlib.sha256()
+        for subject in subjects:
+            digest.update(subject.uri.encode("utf-8") + b"\n")
+        return {"subjects": len(subjects), "uri_sha256": digest.hexdigest()}
+
+    def _save_vocab_state(self) -> None:
+        annif.util.atomic_save(
+            self._vocab_state(),
+            self.datadir,
+            self.VOCAB_STATE_FILE,
+            method=_save_json,
+        )
+
+    def _warn_if_vocab_changed(self) -> None:
+        if self._vocab_change_checked:
+            return
+        self._vocab_change_checked = True
+        if self.vocab_changed_since_training:
+            logger.warning(
+                "Project '%s': the vocabulary has changed since the project "
+                "was trained. Retrain the project to use the new subjects.",
+                self.project_id,
+            )
+
+    @property
+    def vocab_changed_since_training(self) -> bool | None:
+        """True if the vocabulary has changed since the project was last
+        trained, False if not, None if this is not known (e.g. the project
+        was trained with an older Annif version that did not record it)"""
+        path = os.path.join(self._datadir_path, self.VOCAB_STATE_FILE)
+        try:
+            with open(path) as statefile:
+                trained_state = json.load(statefile)
+            return trained_state != self._vocab_state()
+        except (OSError, ValueError, AnnifException):
+            return None
+
     def suggest_corpus(
         self,
         corpus: DocumentCorpus,
@@ -268,6 +321,7 @@ class AnnifProject(DatadirMixin):
                 logger.warning("Could not get train state information.")
             else:
                 raise NotInitializedException("Project is not trained.")
+        self._warn_if_vocab_changed()
         transformed_docs = [self.transform.transform_doc(doc) for doc in documents]
         return self._suggest_with_backend(transformed_docs, backend_params)
 
@@ -284,6 +338,7 @@ class AnnifProject(DatadirMixin):
             backend_params = {}
         beparams = backend_params.get(self.backend.backend_id, {})
         self.backend.train(corpus, beparams, jobs)
+        self._save_vocab_state()
 
     def learn(
         self,
@@ -298,6 +353,7 @@ class AnnifProject(DatadirMixin):
         if isinstance(self.backend, annif.backend.backend.AnnifLearningBackend):
             if annif.util.boolean(self.config.get("allow_learn", False)):
                 self.backend.learn(corpus, beparams)
+                self._save_vocab_state()
             else:
                 raise NotEnabledException(
                     "Learning not enabled for project", project_id=self.project_id

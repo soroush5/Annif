@@ -413,6 +413,39 @@ def test_project_tfidf_modification_time(registry):
     assert datetime.now(timezone.utc) - project.modification_time < timedelta(1)
 
 
+def test_project_vocab_not_changed_after_training(registry, testdatadir):
+    project = registry.get_project("tfidf-fi")
+    assert testdatadir.join("projects/tfidf-fi/vocab-state.json").exists()
+    assert project.vocab_changed_since_training is False
+
+
+def test_project_vocab_changed_after_training(registry, monkeypatch, caplog):
+    project = registry.get_project("tfidf-fi")
+    state = project._vocab_state()
+    state["subjects"] += 1
+    monkeypatch.setattr(project, "_vocab_state", lambda: state)
+    monkeypatch.setattr(project, "_vocab_change_checked", False)
+    assert project.vocab_changed_since_training is True
+    with caplog.at_level(logging.WARNING, logger="annif"):
+        project.suggest([Document(text="arkeologia")])
+        project.suggest([Document(text="arkeologia")])
+    warnings = [r for r in caplog.records if "vocabulary has changed" in r.message]
+    assert len(warnings) == 1
+    assert "Retrain the project" in warnings[0].message
+
+
+def test_project_vocab_changed_unknown(registry, testdatadir, monkeypatch):
+    project = registry.get_project("tfidf-fi")
+    statefile = testdatadir.join("projects/tfidf-fi/vocab-state.json")
+    saved = statefile.read()
+    statefile.remove()
+    try:
+        # trained with an Annif version that did not record the vocabulary
+        assert project.vocab_changed_since_training is None
+    finally:
+        statefile.write(saved)
+
+
 def test_project_train_tfidf_nodocuments(registry, empty_corpus):
     project = registry.get_project("tfidf-fi")
     with pytest.raises(NotSupportedException) as excinfo:

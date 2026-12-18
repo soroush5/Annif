@@ -95,6 +95,7 @@ def run_show_project(project_id):
     click.echo(f"Backend:           {proj.backend.name}")
     click.echo(f"Trained:           {proj.is_trained}")
     click.echo(f"Modification time: {cli_util.format_datetime(proj.modification_time)}")
+    click.echo(f"Vocab changed:     {proj.vocab_changed_since_training}")
 
 
 @cli.command("clear")
