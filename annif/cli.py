@@ -6,6 +6,7 @@ import json
 import os.path
 import re
 import sys
+import tempfile
 
 import click
 import click_log
@@ -139,7 +140,7 @@ def run_list_vocabs():
 
 @cli.command("load-vocab")
 @click.argument("vocab_id", shell_complete=cli_util.complete_param)
-@click.argument("vocab_file", type=click.Path(exists=True, dir_okay=False))
+@click.argument("vocab_file", type=cli_util.PathOrURL(exists=True, dir_okay=False))
 @click.option("--language", "-L", help="Language of TSV vocabulary file")
 @click.option(
     "--force",
@@ -152,8 +153,21 @@ def run_list_vocabs():
 def run_load_vocab(vocab_id, language, force, vocab_file):
     """
     Load a vocabulary from a subject file.
+    \f
+    The subject file can be a local file or an HTTP(S) URL, for example
+    ``https://finto.fi/rest/v1/koko/data?format=text/turtle``.
     """
     vocab = cli_util.get_vocab(vocab_id)
+    if cli_util.is_url(vocab_file):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            click.echo(f"Downloading vocabulary file from {vocab_file} ...")
+            path = cli_util.download_vocab_file(vocab_file, tmpdir)
+            _load_vocab_file(vocab, path, language, force)
+    else:
+        _load_vocab_file(vocab, vocab_file, language, force)
+
+
+def _load_vocab_file(vocab, vocab_file, language, force):
     if annif.vocab.VocabFileSKOS.is_rdf_file(vocab_file):
         # SKOS/RDF file supported by rdflib
         vocab_file = annif.vocab.VocabFileSKOS(vocab_file)

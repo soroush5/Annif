@@ -8,6 +8,7 @@ import itertools
 import os
 import re
 import sys
+import urllib.parse
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Optional, TextIO
 
@@ -16,7 +17,7 @@ import click_log
 from flask import current_app
 
 import annif
-from annif.exception import ConfigurationException
+from annif.exception import ConfigurationException, OperationFailedException
 from annif.project import Access
 
 if TYPE_CHECKING:
@@ -332,3 +333,58 @@ def complete_param(ctx: Context, param: Argument, incomplete: str) -> list[str]:
             for choice in _get_completion_choices(param)
             if choice.startswith(incomplete)
         ]
+
+
+# File extensions for vocabulary file media types, so that the file type can
+# be detected also when the URL does not end with a file extension
+_VOCAB_MEDIA_TYPE_EXTENSIONS = {
+    "text/turtle": ".ttl",
+    "application/x-turtle": ".ttl",
+    "application/rdf+xml": ".rdf",
+    "application/n-triples": ".nt",
+    "application/ld+json": ".jsonld",
+    "text/csv": ".csv",
+    "text/tab-separated-values": ".tsv",
+}
+
+
+def is_url(location: str) -> bool:
+    """Return True if the location is an HTTP or HTTPS URL"""
+    return urllib.parse.urlparse(location).scheme in ("http", "https")
+
+
+class PathOrURL(click.Path):
+    """A click.Path parameter that also accepts HTTP(S) URLs as they are"""
+
+    name = "path_or_url"
+
+    def convert(self, value, param, ctx):
+        if isinstance(value, str) and is_url(value):
+            return value
+        return super().convert(value, param, ctx)
+
+
+def download_vocab_file(url: str, destdir: str) -> str:
+    """Download a vocabulary file from a URL into destdir and return the
+    path of the downloaded file. The file name keeps the extension of the URL
+    path or, if it has none, gets one based on the Content-Type of the
+    response, so that the file type can be detected as for local files."""
+    import requests
+
+    try:
+        with requests.get(url, stream=True, timeout=60) as resp:
+            resp.raise_for_status()
+            filename = os.path.basename(urllib.parse.urlparse(url).path) or "vocab"
+            if not os.path.splitext(filename)[1]:
+                media_type = resp.headers.get("Content-Type", "")
+                media_type = media_type.split(";")[0].strip().lower()
+                filename += _VOCAB_MEDIA_TYPE_EXTENSIONS.get(media_type, "")
+            path = os.path.join(destdir, filename)
+            with open(path, "wb") as outfile:
+                for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                    outfile.write(chunk)
+    except requests.RequestException as err:
+        raise OperationFailedException(
+            f"Could not download vocabulary file from {url}: {err}"
+        )
+    return path

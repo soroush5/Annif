@@ -259,6 +259,83 @@ def test_load_vocab_ttl(testdatadir):
     assert testdatadir.join("vocabs/yso/subjects.dump.gz").size() > 0
 
 
+def _mock_vocab_response(path, content_type):
+    with open(path, "rb") as vocabfile:
+        content = vocabfile.read()
+    response = mock.MagicMock()
+    response.__enter__.return_value = response
+    response.headers = {"Content-Type": content_type}
+    response.iter_content.return_value = [content]
+    return response
+
+
+def test_load_vocab_url_tsv(testdatadir):
+    subjectfile = os.path.join(
+        os.path.dirname(__file__), "corpora", "archaeology", "subjects.tsv"
+    )
+    with mock.patch(
+        "requests.get",
+        return_value=_mock_vocab_response(subjectfile, "text/tab-separated-values"),
+    ):
+        result = runner.invoke(
+            annif.cli.cli,
+            ["load-vocab", "--language", "fi", "yso", "https://example.org/data"],
+        )
+    assert not result.exception
+    assert "Loading vocabulary from TSV file" in result.output
+
+
+@pytest.mark.parametrize(
+    "url,content_type",
+    [
+        # Finto-style REST URL without a file extension
+        (
+            "https://finto.fi/rest/v1/yso/data?format=text/turtle",
+            "text/turtle; charset=utf-8",
+        ),
+        # file extension in the URL path wins over a generic Content-Type
+        ("https://example.org/vocabs/yso.ttl", "application/octet-stream"),
+    ],
+)
+def test_load_vocab_url(testdatadir, url, content_type):
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(str(testdatadir.join("vocabs/yso/subjects.csv")))
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(str(testdatadir.join("vocabs/yso/subjects.ttl")))
+    subjectfile = os.path.join(
+        os.path.dirname(__file__), "corpora", "archaeology", "yso-archaeology.ttl"
+    )
+    with mock.patch(
+        "requests.get", return_value=_mock_vocab_response(subjectfile, content_type)
+    ) as mock_get:
+        result = runner.invoke(annif.cli.cli, ["load-vocab", "yso", url])
+    assert not result.exception
+    assert result.exit_code == 0
+    assert mock_get.call_args.args == (url,)
+    assert "Loading vocabulary from SKOS file" in result.output
+    assert testdatadir.join("vocabs/yso/subjects.csv").exists()
+    assert testdatadir.join("vocabs/yso/subjects.csv").size() > 0
+    assert testdatadir.join("vocabs/yso/subjects.ttl").exists()
+    assert testdatadir.join("vocabs/yso/subjects.ttl").size() > 0
+
+
+def test_load_vocab_url_download_fails(testdatadir):
+    import requests
+
+    with mock.patch(
+        "requests.get", side_effect=requests.ConnectionError("connection refused")
+    ):
+        failed_result = runner.invoke(
+            annif.cli.cli, ["load-vocab", "yso", "https://example.org/yso.ttl"]
+        )
+    assert failed_result.exception
+    assert failed_result.exit_code != 0
+    assert (
+        "Could not download vocabulary file from https://example.org/yso.ttl"
+        in failed_result.output
+    )
+
+
 def test_load_vocab_nonexistent_vocab():
     subjectfile = os.path.join(
         os.path.dirname(__file__), "corpora", "archaeology", "yso-archaeology.ttl"
